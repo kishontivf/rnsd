@@ -1,7 +1,8 @@
 #!/bin/sh
 #
-# run.sh — tests for the lxmd unsend hook, against the rns/lxmf versions install.sh installs.
-# The hook lives inside install.sh (heredoc LXMDEOF), so it is extracted first.
+# run.sh — tests for the lxmd unsend hook and the APNs notifier, against the rns/lxmf versions
+# install.sh installs. Both live inside install.sh (heredocs LXMDEOF, PYEOF), so they are
+# extracted first.
 #
 # Usage: sh Tests/run.sh          (needs network the first time, to build Tests/.venv)
 #
@@ -30,8 +31,11 @@ trap 'rm -rf "${WORK}"' EXIT
 sed -n "/<<'LXMDEOF'\$/,/^LXMDEOF\$/p" install.sh | sed '1d;$d' > "${WORK}/analog_lxmd.py"
 [ -s "${WORK}/analog_lxmd.py" ] || { echo "[run] FAIL: hook not found in install.sh (heredoc LXMDEOF)"; exit 1; }
 export ANALOG_LXMD="${WORK}/analog_lxmd.py"
+sed -n "/<<'PYEOF'\$/,/^PYEOF\$/p" install.sh | sed '1d;$d' > "${WORK}/analog_notifier.py"
+[ -s "${WORK}/analog_notifier.py" ] || { echo "[run] FAIL: notifier not found in install.sh (heredoc PYEOF)"; exit 1; }
+export ANALOG_NOTIFIER="${WORK}/analog_notifier.py"
 
-"${PY}" -m unittest -v Tests/test_unsend_hook.py
+"${PY}" -m unittest -v Tests/test_unsend_hook.py Tests/test_notifier.py
 if [ -f Tests/unsend_e2e.py ]; then
     "${PY}" Tests/unsend_e2e.py "${WORK}"
 fi

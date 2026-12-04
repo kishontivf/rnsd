@@ -61,8 +61,9 @@
 #   script — never via curl | sh, the key must not travel with the installer):
 #     sudo sh install.sh --install-key AuthKey_<KEYID>.p8 --team-id <ID> --env production
 #     sudo sh install.sh --install-key AuthKey_<KEYID>.p8 --team-id <ID> --env sandbox
-#   The environment decides the app: production pushes to app.analog.app, sandbox to
-#   app.analog.dev (apns_bundle_for_env).
+#   Production serves TestFlight and App Store builds, sandbox Xcode builds, of either app.
+#   A profile's bundle_id (apns_bundle_for_env) is the push topic only for registrations
+#   saved without their app.
 #   A device token only works against the environment its build was signed
 #   for, so tokens.json records the env per registration and the notifier
 #   picks the matching [apns.<env>] profile.
@@ -435,12 +436,18 @@ IDENTITY
 
 ENVIRONMENTS
   A device token only works against the APNs environment its build was
-  signed for: app.analog.app -> production (api.push.apple.com),
-  app.analog.dev -> sandbox (api.development.push.apple.com). The config
-  therefore has one [apns.production] and one [apns.sandbox] profile, each
-  with its own key, and every token-DB entry records which one it belongs to:
+  signed for: TestFlight and App Store builds -> production (api.push.apple.com),
+  Xcode builds -> sandbox (api.development.push.apple.com). The app does not
+  decide it: app.analog.dev reaches phones both ways. The config therefore has
+  one [apns.production] and one [apns.sandbox] profile, each with its own key,
+  and every token-DB entry records which one it belongs to:
       "<lxmf_hash>": "<token>"                          # production
-      "<lxmf_hash>": {"token": "<token>", "env": "sandbox"}
+      "<lxmf_hash>": {"token": "<token>", "env": "sandbox", "bundle_id": "app.analog.dev"}
+  A new token starts from its app's usual environment (BUNDLE_ENV). A push
+  refused there with BadDeviceToken is sent again through the other one, and
+  the environment that took it is recorded (record_env). The push topic is
+  the app the phone registered as; a profile's bundle_id stands in only for
+  entries saved without one.
 
 PRIVILEGE MODEL
   - The daemon runs as the dedicated `analog-notifier` user. The network-facing
@@ -511,11 +518,14 @@ import os
 import re
 import sys
 import time
+from collections import namedtuple
 from pathlib import Path
 
 DEFAULT_CONF = "/etc/analog/notifier.conf"
 DEFAULT_IDENTITY = "/var/lib/analog-notifier/identity"
 DEFAULT_RNS_CONFIG = "/var/lib/analog-notifier/rns"
+# The environment a new token is first pushed through. Only a guess: a TestFlight copy of the dev
+# app holds a production token, and the push that finds out records it (record_env).
 BUNDLE_ENV = {"app.analog.app": "production", "app.analog.dev": "sandbox"}
 TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 # The notifier's registration destination: <app>.<aspects...>
@@ -538,6 +548,9 @@ def load_config(path):
 
 
 ENVS = ("production", "sandbox")
+OTHER_ENV = {"production": "sandbox", "sandbox": "production"}
+# A phone's registration as pushed: bundle is None for entries saved before it was stored.
+Registration = namedtuple("Registration", "token env bundle")
 DEFAULT_HOST = {"production": "api.push.apple.com",
                 "sandbox": "api.development.push.apple.com"}
 
@@ -644,23 +657,65 @@ def load_tokens(cp):
     out = {}
     for k, v in raw.items():
         if isinstance(v, str):
-            out[k.lower()] = (v, "production")
+            out[k.lower()] = Registration(v, "production", None)
         elif isinstance(v, dict) and v.get("token"):
-            out[k.lower()] = (v["token"], v.get("env", "production"))
+            out[k.lower()] = Registration(v["token"], v.get("env", "production"), v.get("bundle_id"))
     return out
 
 
 def load_relays(cp):
-    """{identity_hash_hex: (lxmf_hash, token, env)} for every registration that recorded its
+    """{identity_hash_hex: (lxmf_hash, Registration)} for every registration that recorded its
     identity — the phones a relay wake can address. Older entries (pre-identity) are simply
     absent until that phone re-registers, which it does on every launch."""
     out = {}
     for lxmf_hash, entry in load_tokens_raw(cp).items():
         if not isinstance(entry, dict) or not entry.get("token") or not entry.get("identity"):
             continue
-        out[str(entry["identity"]).lower()] = (lxmf_hash.lower(), entry["token"],
-                                               entry.get("env", "production"))
+        out[str(entry["identity"]).lower()] = (lxmf_hash.lower(),
+                                               Registration(entry["token"],
+                                                            entry.get("env", "production"),
+                                                            entry.get("bundle_id")))
     return out
+
+
+def record_env(cp, owner, token, env):
+    """Store the environment APNs accepted `token` on, unless the phone has registered another
+    token since."""
+    raw = load_tokens_raw(cp)
+    key = next((k for k in raw if k.lower() == owner), None)
+    entry = raw.get(key)
+    current = entry if isinstance(entry, str) else (entry or {}).get("token")
+    if key is None or current != token:
+        return
+    entry = {"token": token} if isinstance(entry, str) else entry
+    entry["env"] = env
+    raw[key] = entry
+    save_tokens_atomic(cp, raw)
+    # Keep the "push environment for" prefix: notifierLog.sh tags ENV-LEARNED on it.
+    log(f"push environment for {owner[:8]}… is {env} (learned from APNs)")
+
+
+def retire(cp, owner, token):
+    """Forget a registration whose token APNs says is dead for good, unless the phone has
+    registered another token since.
+
+    `410 Unregistered` is final: without this the notifier re-pushes to deleted installs
+    forever and the DB only grows (14 registrations for a five-device fleet, 2026-09-23).
+    A phone that comes back registers again on its next launch, so nothing is lost.
+
+    Deliberately NOT `400 BadDeviceToken`, which usually means the token belongs to the
+    OTHER APNs environment (Notifier.push tries it there), not a dead device. Dropping it
+    would delete a good registration.
+    """
+    raw = load_tokens_raw(cp)
+    key = next((k for k in raw if k.lower() == owner), None)
+    entry = raw.get(key)
+    current = entry if isinstance(entry, str) else (entry or {}).get("token")
+    if key is None or current != token:
+        return
+    del raw[key]
+    save_tokens_atomic(cp, raw)
+    log(f"dropped token for {owner[:8]}… (APNs: Unregistered); {len(raw)} registration(s) left")
 
 
 def token_db_file(cp):
@@ -765,8 +820,8 @@ class Registrar:
             log(f"/register from {h[:8]}…: bad token")
             return {"error": "bad token"}
         bundle = str(body.get("bundle_id", ""))
-        env = BUNDLE_ENV.get(bundle)
-        if env is None:
+        guess = BUNDLE_ENV.get(bundle)
+        if guess is None:
             log(f"/register from {h[:8]}…: bad bundle '{bundle}'")
             return {"error": "bad bundle"}
 
@@ -777,7 +832,12 @@ class Registrar:
         prev_tok = prev if isinstance(prev, str) else (prev or {}).get("token")
         prev_env = "production" if isinstance(prev, str) else (prev or {}).get("env")
         prev_identity = None if isinstance(prev, str) else (prev or {}).get("identity")
-        changed = (prev_tok != token) or (prev_env != env) or (prev_identity != identity)
+        prev_bundle = None if isinstance(prev, str) else (prev or {}).get("bundle_id")
+        # The phone registers again on every launch. A token keeps the environment a push learned
+        # for it (record_env); only a new one starts from its app's guess.
+        env = prev_env if prev_tok == token and prev_env in ENVS else guess
+        changed = ((prev_tok != token) or (prev_env != env) or (prev_identity != identity)
+                   or (prev_bundle != bundle))
         if changed:
             raw[h] = {"token": token, "env": env, "bundle_id": bundle, "identity": identity,
                       "updated": int(time.time())}
@@ -790,6 +850,14 @@ class Registrar:
 
 
 # --- APNs -------------------------------------------------------------------
+
+def apns_reason(response):
+    """The `reason` of an APNs error response, or None."""
+    try:
+        return response.json().get("reason")
+    except Exception:
+        return None
+
 
 class Apns:
     """HTTP/2 client with a cached provider JWT, for one environment."""
@@ -822,7 +890,9 @@ class Apns:
             self._client = httpx.Client(http2=True, timeout=15)
         return self._client
 
-    def send(self, device_token, recipient_hash, kind="mail"):
+    def send(self, device_token, recipient_hash, topic, kind="mail"):
+        """One push; returns (HTTP status, APNs's reason), status None when the request failed.
+        `recipient_hash` only names the push in the log."""
         a = profile(self.cp, self.env)
         host = a.get("host", "").strip() or DEFAULT_HOST[self.env]
         # The "analog" key names the wake for the app. "mail": sync your own inbox.
@@ -846,7 +916,7 @@ class Apns:
             push_type, priority = "alert", "10"
         headers = {
             "authorization": f"bearer {self._token()}",
-            "apns-topic": a["bundle_id"].strip(),
+            "apns-topic": topic,
             "apns-push-type": push_type,
             "apns-priority": priority,
         }
@@ -856,42 +926,15 @@ class Apns:
         except Exception as e:  # network errors: log and move on
             log(f"APNs request failed for {recipient_hash[:8]}…: {e}")
             self._client = None
-            return False
+            return None, None
         if r.status_code == 200:
             # Keep the "APNs ping sent for" prefix: notifierLog.sh tags PUSH on it.
             log(f"APNs ping sent for {recipient_hash[:8]}… ({self.env}, {kind})")
-            return True
+            return 200, None
         log(f"APNs {r.status_code} for {recipient_hash[:8]}… ({self.env}, {kind}): {r.text.strip()}")
         if r.status_code == 403:      # ExpiredProviderToken / InvalidProviderToken
             self._jwt = None
-        if r.status_code == 410:      # Unregistered — the app was deleted or the token reissued
-            self._retire(recipient_hash, r)
-        return False
-
-    def _retire(self, recipient_hash, response):
-        """Forget a token Apple says is dead for good.
-
-        `410 Unregistered` is final: without this the notifier re-pushes to deleted installs
-        forever and the DB only grows (14 registrations for a five-device fleet, 2026-09-23).
-        A phone that comes back registers again on its next launch, so nothing is lost.
-
-        Deliberately NOT `400 BadDeviceToken`, which usually means the token belongs to the
-        OTHER APNs environment — a configuration fault here, not a dead device. Dropping it
-        would delete a good registration and hide the misconfiguration.
-        """
-        try:
-            reason = response.json().get("reason")
-        except Exception:
-            reason = None
-        if reason not in (None, "Unregistered"):
-            return
-        raw = load_tokens_raw(self.cp)
-        key = next((k for k in raw if k.lower() == recipient_hash.lower()), None)
-        if key is None:
-            return
-        del raw[key]
-        save_tokens_atomic(self.cp, raw)
-        log(f"dropped token for {recipient_hash[:8]}… (APNs: Unregistered); {len(raw)} registration(s) left")
+        return r.status_code, apns_reason(r)
 
 
 # --- rnsd path table (relay wake) -------------------------------------------
@@ -1056,17 +1099,16 @@ class Notifier:
             hop = relays.get(via)
             if hop is None:
                 continue
-            hop_lxmf, token, env = hop
+            hop_lxmf, registration = hop
             if hop_lxmf == h:
                 continue
             if now - self.last_relay_ping.get(via, 0) < window:
                 continue
-            apns = self.apns.get(env)
-            if apns is None:
+            if registration.env not in self.apns:
                 continue
             self.last_relay_ping[via] = now
             log(f"relay wake: {h[:8]}… unfetched, next hop {via[:8]}… is registered — pushing it")
-            apns.send(token, h, kind="relay")
+            self.push(hop_lxmf, registration, kind="relay", about=h)
         if len(self.last_relay_ping) > 10000:
             cutoff = now - window
             self.last_relay_ping = {k: v for k, v in self.last_relay_ping.items() if v >= cutoff}
@@ -1086,6 +1128,28 @@ class Notifier:
                     self.apns[env] = Apns(self.cp, env)
         return self.cp
 
+    def push(self, owner, registration, kind="mail", about=None):
+        """Push `owner`'s phone through its recorded environment, and on BadDeviceToken once
+        through the other one, recording it when that one accepts.
+
+        A token's environment follows how its build was signed, not which app it is: a
+        TestFlight copy of the dev app holds a production token. Only APNs's answer tells.
+        `about` names the mail in the log when the push wakes a relaying neighbour.
+        """
+        about = about or owner
+        topic = registration.bundle or profile(self.cp, registration.env)["bundle_id"].strip()
+        status, reason = self.apns[registration.env].send(registration.token, about, topic, kind)
+        other = self.apns.get(OTHER_ENV[registration.env])
+        if status == 400 and reason == "BadDeviceToken" and other is not None:
+            status, reason = other.send(registration.token, about, topic, kind)
+            if status == 200:
+                record_env(self.cp, owner, registration.token, other.env)
+        # The token is the owner's, so a dead one drops the owner's registration — on a relay
+        # wake that is the neighbour pushed, not the recipient whose mail is waiting.
+        if status == 410 and reason in (None, "Unregistered"):
+            retire(self.cp, owner, registration.token)
+        return status == 200
+
     def ping(self, h):
         h = h.lower()
         window = int(self.cp["notifier"].get("coalesce_window_seconds", "60"))
@@ -1103,15 +1167,13 @@ class Notifier:
             # is for recipients that never registered. Count, don't log each.
             self.unknown += 1
             return
-        token, env = entry
-        apns = self.apns.get(env)
-        if apns is None:
-            log(f"{h[:8]}… is registered for '{env}' but that environment is not "
+        if entry.env not in self.apns:
+            log(f"{h[:8]}… is registered for '{entry.env}' but that environment is not "
                 "configured — skipping")
             return
         self.last_ping[h] = now
         self.deferred.discard(h)
-        apns.send(token, h)
+        self.push(h, entry)
         # keep the coalesce map bounded
         if len(self.last_ping) > 10000:
             cutoff = now - window
@@ -2581,12 +2643,12 @@ Usage: install.sh --install-key FILE --env production|sandbox
 
   FILE          the AuthKey_<KEYID>.p8 downloaded from Apple Developer; its
                 Environment must cover this one (Sandbox & Production covers both)
-  --env         which APNs environment this key serves; it decides the app:
-                  production  -> app.analog.app, api.push.apple.com
-                  sandbox     -> app.analog.dev, api.development.push.apple.com
+  --env         which APNs environment this key serves:
+                  production  -> TestFlight and App Store builds, api.push.apple.com
+                  sandbox     -> Xcode builds, api.development.push.apple.com
   --team-id     Apple Team ID (10 chars)
   --key-id      APNs Key ID; derived from the file name when omitted
-  --bundle-id   optional; must be the --env's app (or stands in for --env)
+  --bundle-id   optional; app.analog.app means production, app.analog.dev sandbox
 
 Run once per environment. Each key is stored so that only the
 ${NOTIFIER_NAME} service can read it; the matching [apns.<env>] block in
@@ -2635,8 +2697,8 @@ conf_get() {
     ' "${NOTIFIER_CONF_DIR}/notifier.conf"
 }
 
-# The one app each APNs environment pushes to. Apple delivers a push only when its topic is the
-# app's bundle ID, so the environment fixes it; the notifier's BUNDLE_ENV holds the same pairs.
+# The app a profile names: the push topic for registrations saved without their own, so the app
+# usually built for that environment. The notifier's BUNDLE_ENV holds the same pairs.
 apns_bundle_for_env() {
     case "$1" in
         production) echo app.analog.app ;;
@@ -2677,7 +2739,7 @@ install_apns_key() {
     esac
     ENV_BUNDLE="$(apns_bundle_for_env "${APNS_ENV}")"
     if [ -n "${BUNDLE_ID}" ] && [ "${BUNDLE_ID}" != "${ENV_BUNDLE}" ]; then
-        err "--env ${APNS_ENV} serves ${ENV_BUNDLE}, not '${BUNDLE_ID}' (Apple would refuse every push)"; exit 1
+        err "the ${APNS_ENV} profile names ${ENV_BUNDLE}, not '${BUNDLE_ID}' (--bundle-id is optional)"; exit 1
     fi
     BUNDLE_ID="${ENV_BUNDLE}"
     SECTION="apns.${APNS_ENV}"

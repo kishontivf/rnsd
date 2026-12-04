@@ -87,7 +87,7 @@ log_stream | awk -v only="$ONLY" -v want="$PREFIX" -v summary="$SUMMARY" -v foll
 function colour(c, s) { return tty ? "\033[" c "m" s "\033[0m" : s }
 BEGIN {
     tty = (force == "1") ? 1 : (force == "0") ? 0 : (system("test -t 1") == 0)
-    order = "REGISTER UNREGISTER REJECT PUSH RELAY PUSH-FAIL RELAY-FAIL COALESCE NO-TOKEN ENV-MISMATCH ANNOUNCE START OTHER"
+    order = "REGISTER UNREGISTER REJECT PUSH RELAY ENV-LEARNED PUSH-FAIL RELAY-FAIL COALESCE NO-TOKEN ENV-MISMATCH ANNOUNCE START OTHER"
 }
 {
     line = $0
@@ -113,6 +113,7 @@ BEGIN {
     else if (msg ~ /^APNs request failed for/)         { tag = "PUSH-FAIL";    group = "problems" }
     else if (msg ~ /^APNs [0-9]+ for/)                 { tag = "PUSH-FAIL";    group = "problems" }
     else if (msg ~ /^coalesced /)                      { tag = "COALESCE";     group = "push" }
+    else if (msg ~ /^push environment for/)            { tag = "ENV-LEARNED";  group = "push" }
     else if (msg ~ /stored message\(s\) for unregistered/) { tag = "NO-TOKEN"; group = "problems" }
     else if (msg ~ /but that environment is not/)      { tag = "ENV-MISMATCH"; group = "problems" }
     else if (msg ~ /^relay wake: .* pushing it$/)      { tag = "RELAY";        group = "push" }

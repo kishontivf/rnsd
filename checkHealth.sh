@@ -294,8 +294,8 @@ if [ -f "${NOTIFIER_CONF}" ]; then
     fi
     configured=0
     for env in production sandbox; do
-        # Apple delivers a push only when its topic is the app's bundle ID, and each environment
-        # serves one app (install.sh's apns_bundle_for_env, the notifier's BUNDLE_ENV).
+        # A profile's bundle_id is the push topic for registrations saved without their app, so it
+        # names the app usually built for that environment (install.sh's apns_bundle_for_env).
         case "${env}" in production) app=app.analog.app ;; sandbox) app=app.analog.dev ;; esac
         missing=""
         for k in team_id key_id bundle_id; do
@@ -316,11 +316,10 @@ if [ -f "${NOTIFIER_CONF}" ]; then
         bundle="$(conf_get "apns.${env}" bundle_id)"
         if [ -n "${missing}" ]; then
             warn "[apns.${env}] not configured — missing:${missing}"
-        elif [ "${bundle}" != "${app}" ]; then
-            fail "[apns.${env}] pushes to bundle '${bundle}', but the ${env} app is ${app}, so Apple refuses every push — set bundle_id = ${app} under [apns.${env}] in ${NOTIFIER_CONF}, then restart ${NOTIFIER_NAME}"
         else
             pass "[apns.${env}] configured — bundle ${bundle}, host $(conf_get "apns.${env}" host) (${keyinfo})"
             configured=$((configured + 1))
+            [ "${bundle}" = "${app}" ] || warn "[apns.${env}] bundle_id is '${bundle}', not ${app}: pushes to phones registered without their app are refused — set bundle_id = ${app} under [apns.${env}] in ${NOTIFIER_CONF}, then restart ${NOTIFIER_NAME}"
         fi
     done
     [ "${configured}" -eq 0 ] && warn "no environment configured: notifier is dormant (install.sh --install-key ...)"

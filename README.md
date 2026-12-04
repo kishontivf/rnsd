@@ -74,12 +74,15 @@ Each install runs in clearly marked phases (6 for rnsd, 6 for the notifier) prin
 
 The repo never contains a `.p8`; the key is uploaded by hand after the install. The notifier stays dormant until at least one environment is configured.
 
-**Why two environments.** An APNs device token only works against the environment the app build was signed for:
+**Why two environments.** An APNs device token only works against the environment the app build was signed for, whichever app it is:
 
 | Build | Bundle ID | APNs environment / host |
 |---|---|---|
 | App Store / TestFlight | `app.analog.app` | `production` → `api.push.apple.com` |
-| Xcode development build | `app.analog.dev` | `sandbox` → `api.development.push.apple.com` |
+| TestFlight | `app.analog.dev` | `production` → `api.push.apple.com` |
+| Xcode (`make deployDev`) | `app.analog.dev` | `sandbox` → `api.development.push.apple.com` |
+
+The phone sends only its token and app, so a new token starts from its app's usual environment (`app.analog.dev` → sandbox). A push refused there with `BadDeviceToken` goes straight to the other environment, and the one that accepts it is recorded for that phone (`notifierLog.sh` tags it `ENV-LEARNED`). Pushes go to the app the phone registered as.
 
 `notifier.conf` therefore has one `[apns.production]` and one `[apns.sandbox]` profile, each with its own key. A single node can serve both; configure whichever you need. An APNs key carries an Environment chosen when it is created (Sandbox, Production, or Sandbox & Production), and it cannot be changed later: a key used against a host its Environment does not cover gets `403 BadEnvironmentKeyInToken`. One "Sandbox & Production" key can serve both profiles; separate keys keep the blast radius smaller.
 
@@ -146,7 +149,7 @@ host = api.development.push.apple.com
 
 To rotate the sandbox key later: create a new key in the portal, then re-run `--install-key` with the new file and `--env sandbox`; revoke the old key in the portal once `checkHealth.sh` is green.
 
-What `--install-key` does: derives the Key ID from the file name (override with `--key-id`), stores the key so that only the `analog-notifier` service can read it (see below), fills the matching `[apns.<env>]` block, and restarts the notifier. `--env` decides the app the pushes go to: production → `app.analog.app`, sandbox → `app.analog.dev`; any other `--bundle-id` is refused, and `checkHealth.sh` fails a profile that names another. The key's Environment in Apple Developer must cover the one it's installed for ("Sandbox & Production" covers both). Re-run it to rotate a key. Check the result with `journalctl -u analog-notifier -f` (Alpine: `tail -f /var/log/analog-notifier/notifier.log`) — while anything is missing it logs exactly which field of which environment.
+What `--install-key` does: derives the Key ID from the file name (override with `--key-id`), stores the key so that only the `analog-notifier` service can read it (see below), fills the matching `[apns.<env>]` block, and restarts the notifier. `--env` also sets the profile's `bundle_id` (production → `app.analog.app`, sandbox → `app.analog.dev`), the push topic for registrations saved without their app; any other `--bundle-id` is refused, and `checkHealth.sh` warns about a profile that names another. The key's Environment in Apple Developer must cover the one it's installed for ("Sandbox & Production" covers both). Re-run it to rotate a key. Check the result with `journalctl -u analog-notifier -f` (Alpine: `tail -f /var/log/analog-notifier/notifier.log`) — while anything is missing it logs exactly which field of which environment.
 
 Keep the `.p8` files backed up **off** the server: Apple does not let you re-download a key. Losing one means creating a new key and re-running `--install-key`.
 
