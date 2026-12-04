@@ -336,7 +336,7 @@ sudo -u reticulum lxmd --status --config /var/lib/reticulum/.lxmd --rnsconfig /v
 sudo -u analog-notifier python3 /opt/analog-notifier/analog_notifier.py --identity
 ```
 
-Walks every layer and prints one `PASS` / `WARN` / `FAIL` line per item: clock sync and disk; rnsd running, listening on its TCP port, interfaces up (`rnstatus`), identity files not world-readable; on an Analog-only node, STUN answering on UDP 3478; lxmd running with peers and store size (`lxmd --status`), recent `[Error]` lines; the notifier's user, its read-only ACL on the store (and that it *cannot* read rnsd's dir), each `[apns.<env>]` profile's completeness and key storage, the token DB, Python deps, and TLS reachability of both APNs hosts. Exit code is non-zero if anything `FAIL`ed, so it can be cron'd or used in monitoring.
+Walks every layer and prints one `PASS` / `WARN` / `FAIL` line per item: clock sync and disk; rnsd running, listening on its TCP port (IPv4 and IPv6), interfaces up (`rnstatus`), identity files not world-readable; on an Analog-only node, STUN answering on UDP 3478; lxmd running with peers and store size (`lxmd --status`), recent `[Error]` lines; the notifier's user, its read-only ACL on the store (and that it *cannot* read rnsd's dir), each `[apns.<env>]` profile's completeness and key storage, the token DB, Python deps, and TLS reachability of both APNs hosts. Exit code is non-zero if anything `FAIL`ed, so it can be cron'd or used in monitoring.
 
 ### Repair / update an existing node
 
@@ -345,7 +345,7 @@ curl -fsSLO https://raw.githubusercontent.com/kishontivf/rnsd/master/install.sh
 sudo sh install.sh --fix        # or: menu option 4, or RNS_INSTALL=fix
 ```
 
-Non-interactive. Brings a node installed by an earlier version up to the current layout **without touching** the lxmd config, existing `notifier.conf` values or the APNs keys: strips world-read access from `/var/lib/reticulum`, adds `UMask=0027` to the rnsd/lxmd units, migrates a stale `messagestore` path, re-applies the notifier's read-only ACL, fixes ownership of keys/state, and refreshes the notifier code + service definition and lxmd's [unsend](#unsend) hook (the key drop-ins are preserved). In the RNS config it adds only the relay-wake wiring: `enable_remote_management = Yes` plus the notifier's identity in `remote_management_allowed` (rnsd and lxmd restart once when that changes), and `transport_identity` in `notifier.conf`. It also sets rnsd's `loglevel` back to 0 (see [Logging](#logging)). On an Analog-only node it also installs or refreshes the STUN server (see [STUN](#stun-webrtc)). Run `checkHealth.sh` afterwards; if it reports something fixable, `--fix` is the intended remedy.
+Non-interactive. Brings a node installed by an earlier version up to the current layout **without touching** the lxmd config, existing `notifier.conf` values or the APNs keys: strips world-read access from `/var/lib/reticulum`, adds `UMask=0027` to the rnsd/lxmd units, migrates a stale `messagestore` path, re-applies the notifier's read-only ACL, fixes ownership of keys/state, and refreshes the notifier code + service definition and lxmd's [unsend](#unsend) hook (the key drop-ins are preserved). In the RNS config it adds only the relay-wake wiring: `enable_remote_management = Yes` plus the notifier's identity in `remote_management_allowed` (rnsd and lxmd restart once when that changes), and `transport_identity` in `notifier.conf`. It also sets rnsd's `loglevel` back to 0 (see [Logging](#logging)) and moves the phones' listener to `::` (see [IPv6](#ipv6)). On an Analog-only node it also installs or refreshes the STUN server (see [STUN](#stun-webrtc)). Run `checkHealth.sh` afterwards; if it reports something fixable, `--fix` is the intended remedy.
 
 ### Updating rns + lxmf
 
@@ -365,6 +365,10 @@ The installer puts all of these, plus `checkHealth.sh`, in `/opt/rnsd-tools` and
 
 rnsd runs at `loglevel = 0` (critical only), set by `RNS_LOGLEVEL` in `install.sh`. From level 1 up, RNS logs a phone's IP:port whenever a connection to it fails, and the app's App Store privacy label declares no IP addresses. To troubleshoot, raise `loglevel` under `[logging]` in `/var/lib/reticulum/.reticulum/config` and restart rnsd; `install.sh --fix` sets it back to 0 and deletes rnsd's log files (`logfile`, `logfile.1` in that directory), since lines from the higher level can hold phones' addresses.
 
+### IPv6
+
+The phones' listener is `listen_ip = ::`: one socket for IPv4 and IPv6, given Linux's default `bindv6only = 0`. A fresh install writes it where the kernel allows, otherwise `0.0.0.0`. `--fix` moves older nodes over with one rnsd restart, and restores the backup if TCP 4242 then refuses either IPv4 or IPv6. Phones try IPv6 only once the node's name has an AAAA record. Add that record after `nc -6 -vz <IPv6 address> 4242` connects from outside: Android doesn't fall back to IPv4.
+
 ### Change the rnsd TCP port
 
 ```
@@ -376,7 +380,7 @@ Example — move from the old default 7822 to 4242 and check:
 ```
 curl -fsSLO https://raw.githubusercontent.com/kishontivf/rnsd/master/changeRnsPort.sh
 sudo sh changeRnsPort.sh 4242
-ss -tlnp | grep rnsd              # 0.0.0.0:4242
+ss -tln | grep :4242              # *:4242 (IPv4 + IPv6) or 0.0.0.0:4242
 ```
 Peers that connect to you by address then need `node.example.com:4242` in their `TCPClientInterface`.
 

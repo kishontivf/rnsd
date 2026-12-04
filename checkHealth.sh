@@ -97,6 +97,14 @@ if [ -f "${RNS_CONFIG_DIR}/config" ]; then
             elif [ -n "${rnsd_pid}" ] && [ "${rnsd_pid}" != 0 ] && ! printf '%s' "${listener}" | grep -q "pid=${rnsd_pid},"; then
                 fail "TCP ${port} is bound, but not by rnsd (pid ${rnsd_pid}) — another process holds the port"
             else pass "TCPServerInterface listening on TCP ${port}"; fi
+            # ss shows one socket for IPv4 and IPv6 (listen_ip = ::) as "*".
+            case "${listener}" in
+                *"*:${port} "*) pass "TCP ${port} accepts IPv4 and IPv6" ;;
+                *"0.0.0.0:${port} "*)
+                    if [ -e /proc/net/if_inet6 ]; then
+                        warn "TCP ${port} accepts IPv4 only: a phone that resolves this node's AAAA record can't connect (fix: install.sh --fix)"
+                    fi ;;
+            esac
         else warn "'ss' not available; cannot verify TCP ${port} listener"; fi
     else warn "no TCPServerInterface in ${RNS_CONFIG_DIR}/config (inbound peers cannot reach this node)"; fi
 else

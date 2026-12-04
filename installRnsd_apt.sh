@@ -187,6 +187,11 @@ if [ -f "${CONFIG_FILE}" ]; then
     cp -a "${CONFIG_FILE}" "${BACKUP}"
 fi
 
+# "::" takes IPv4 and IPv6 on one socket; only where the kernel has dual-stack IPv6, as on a
+# kernel without it "::" cannot bind and rnsd would not start (same rule as install.sh).
+LISTEN_IP=0.0.0.0
+if [ -e /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null)" = 0 ]; then LISTEN_IP="::"; fi
+
 log "Writing config at ${CONFIG_FILE}"
 cat > "${CONFIG_FILE}" <<EOF
 # Reticulum configuration
@@ -219,7 +224,7 @@ cat > "${CONFIG_FILE}" <<EOF
   [[Local TCP Server]]
     type = TCPServerInterface
     enabled = yes
-    listen_ip = 0.0.0.0
+    listen_ip = ${LISTEN_IP}
     listen_port = 4242
 
   # LAN discovery. Off unless this is a public node — a box on an office LAN will
@@ -354,7 +359,7 @@ cat <<EOF
 
  Configured interfaces:
    - AutoInterface        (LAN auto-discovery, link-local IPv6)
-   - TCPServerInterface   (listening on 0.0.0.0:4242)
+   - TCPServerInterface   (listening on ${LISTEN_IP} port 4242)
    - 5x TCPClientInterface  (Beleth, Ether Whisperer, Catz, RMAP, US-East)
    - 2x BackboneInterface   (bnZ-NODE01 Gothenburg, Pleiades Inc.)
 
