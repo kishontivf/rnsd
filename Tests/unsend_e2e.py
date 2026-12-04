@@ -47,7 +47,11 @@ def free_port():
 
 
 def rns_config(interface):
-    return f"[reticulum]\n  enable_transport = No\n  share_instance = No\n\n[logging]\n  loglevel = 4\n\n[interfaces]\n{interface}"
+    # destination_value = 0: from rns 1.6.1 a new destination's first announce waits for a stamp
+    # (proof of work: 30 s to minutes, then kept). Every run starts new identities, so without
+    # this the path wait times out at random. Older rns ignores the section.
+    return (f"[reticulum]\n  enable_transport = No\n  share_instance = No\n\n[stamps]\n  destination_value = 0\n\n"
+            f"[logging]\n  loglevel = 4\n\n[interfaces]\n{interface}")
 
 
 def request(link, path, data, seconds=20):

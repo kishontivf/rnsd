@@ -78,6 +78,10 @@ fi
 # =============================================================================
 section "rnsd (Reticulum)"
 svc_check rnsd
+# The installed versions, as install.sh's RNS_VERSION / LXMF_VERSION left them (or --update did).
+versions="$(python3 -c 'import RNS, LXMF; print(RNS.__version__, LXMF.__version__)' 2>/dev/null | tail -1)"
+if [ -n "${versions}" ]; then pass "rns ${versions% *}, lxmf ${versions#* }"
+else warn "cannot read the rns / lxmf versions (python3 cannot import RNS, LXMF)"; fi
 if [ -f "${RNS_CONFIG_DIR}/config" ]; then
     port="$(awk '/^[[:space:]]*\[\[/{s=0} /type[[:space:]]*=[[:space:]]*TCPServerInterface/{s=1} s&&/listen_port[[:space:]]*=/{sub(/.*=[[:space:]]*/,"");print;exit}' "${RNS_CONFIG_DIR}/config")"
     if [ -n "${port}" ]; then

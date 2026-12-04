@@ -66,7 +66,7 @@ curl -fsSLO https://raw.githubusercontent.com/kishontivf/rnsd/master/install.sh
 sudo RNS_ENV=apt RNS_INSTALL=full sh install.sh
 ```
 
-**Reticulum version.** `RNS_VERSION` near the top of `install.sh` (default `1.5.7`) pins the `rns` release that every mode installs; `LXMF_VERSION` does the same for `lxmf` (empty = latest). Set either one to empty to always get the latest, or override it for one run: `sudo RNS_VERSION=1.5.4 sh install.sh --update`.
+**Reticulum version.** `RNS_VERSION` near the top of `install.sh` (default `1.5.7`) pins the `rns` release that every mode installs; `LXMF_VERSION` (default `1.2.1`) does the same for `lxmf`. Empty means the latest, which for `lxmf` is the newest that accepts the pinned `rns`. `rns` 1.6.2 and later enforce network stamps, which the Analog apps don't make yet. `installRnsd_apt.sh` and `installRnsd_apk.sh` carry the same pins. Set either one to empty to always get the latest, or override it for one run: `sudo RNS_VERSION=1.5.4 sh install.sh --update`.
 
 Each install runs in clearly marked phases (6 for rnsd, 6 for the notifier) printed live as it goes; the same phase structure is used on both OSes.
 
@@ -280,6 +280,8 @@ If an LXMF upgrade changes the internals it uses, lxmd logs a warning and runs w
 
 ## Operating a node
 
+Known problems and their fixes: [Documentation/Troubleshoot.md](Documentation/Troubleshoot.md).
+
 ### Health check
 
 ```
@@ -353,7 +355,7 @@ sudo sh install.sh --update     # or: menu option 5, or RNS_INSTALL=update
 
 Brings `rns` and `lxmf` to `RNS_VERSION` / `LXMF_VERSION` with pip (the same way the installer put them there, downgrading if the pin is lower) and, only if a version changed, restarts rnsd, lxmd and the notifier in that order. It doesn't touch any config, unit, key or helper script. Don't re-run the rnsd install to upgrade: it rewrites the RNS config from the template (keeping a `.bak`). If you also pulled a newer `install.sh`, run `--fix` afterwards.
 
-Log readers, all read-only: `readLogs.sh` (both daemons merged in time order, each line marked `RNSD` or `NOTIFIER` — the one to follow a send from a phone end to end), `rnsdLog.sh` (rnsd: near empty at the default loglevel 0, see below), `notifierLog.sh` (registrations, pushes, relay wakes, refusals), `listTokens.sh` (who is registered). Each takes `-f`, `--only <group>`, `--summary` and a text filter; `--help` lists them.
+Log readers, all read-only: `readLogs.sh` (both daemons merged in time order, each line marked `RNSD` or `NOTIFIER` — the one to follow a send from a phone end to end), `rnsdLog.sh` (rnsd: near empty at the default loglevel 0, see below), `notifierLog.sh` (registrations, pushes, relay wakes, refusals; tags explained in [Documentation/NotifierLog.md](Documentation/NotifierLog.md)), `listTokens.sh` (who is registered). Each takes `-f`, `--only <group>`, `--summary` and a text filter; `--help` lists them.
 
 Operator scripts, each root-only and with `--help`: `reticulumStatus.sh` (rnstatus plus `lxmd --status` as the service user; `--paths` for the path table, `--lxmf` for only its LXMF addresses, `--messages` for the message store, one line per message), `restartRnsd.sh` (the chain in order: rnsd, lxmd, notifier; verifies the 4242 listener), `restartLxmd.sh` (lxmd and the notifier, then prints the node's own status), `clearLxmd.sh` (drops rnsd's persisted path table and tunnels and lxmd's peer list so the network is relearned; `--messages` also empties the message store, asking unless `--yes`; restarts the chain), `editRnsConfig.sh` / `editLxmdConfig.sh` (backup, `$EDITOR`, restart on change), `changeRnsPort.sh`.
 

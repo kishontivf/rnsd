@@ -29,6 +29,8 @@
 #   sudo ./notifierLog.sh --summary            Counts per event type instead of lines
 #   sudo ./notifierLog.sh -f --only push e3680ff7    Watch one phone's pushes live
 #
+# What each tag means: Documentation/NotifierLog.md
+#
 
 set -u
 
@@ -43,7 +45,7 @@ while [ $# -gt 0 ]; do
         --since) SINCE="${2:-}"; [ -n "$SINCE" ] || { echo "--since needs a value" >&2; exit 2; }; shift ;;
         --only) ONLY="${2:-}"; [ -n "$ONLY" ] || { echo "--only needs a value" >&2; exit 2; }; shift ;;
         --summary) SUMMARY=1 ;;
-        -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "Unknown flag: $1 (try --help)" >&2; exit 2 ;;
         *) PREFIX="$(printf '%s' "$1" | tr 'A-Z' 'a-z')" ;;
     esac

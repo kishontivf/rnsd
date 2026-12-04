@@ -22,6 +22,9 @@ set -euo pipefail
 # hub interfaces and the LAN AutoInterface below are written disabled, leaving only this
 # host's TCP server, which is what the phones connect to. `RNS_SCOPE=public` makes it an
 # ordinary public node. Same switch as the unified install.sh, which this script predates.
+# Reticulum / LXMF versions, the same pins as install.sh (see there). Empty = latest.
+RNS_VERSION="${RNS_VERSION-1.5.7}"
+LXMF_VERSION="${LXMF_VERSION-1.2.1}"
 NODE_SCOPE="${RNS_SCOPE:-analog}"
 if [ "${NODE_SCOPE}" = public ]; then PUBLIC_MESH=yes; else PUBLIC_MESH=no; fi
 
@@ -138,7 +141,7 @@ log "Installing/upgrading Reticulum (rns) and LXMF via pip..."
 # lxmf is required when discover_interfaces=yes, and is useful in general
 # for any LXMF-based clients on the network.
 # shellcheck disable=SC2086
-pip3 install --upgrade ${PIP_FLAGS} rns lxmf
+pip3 install --upgrade ${PIP_FLAGS} "rns${RNS_VERSION:+==${RNS_VERSION}}" "lxmf${LXMF_VERSION:+==${LXMF_VERSION}}"
 
 RNSD_BIN="$(command -v rnsd || true)"
 if [ -z "${RNSD_BIN}" ]; then

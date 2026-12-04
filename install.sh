@@ -102,10 +102,13 @@ set -eu
 
 # ---------- Configurable knobs ----------------------------------------------
 # Reticulum / LXMF versions installed by every mode, including --update (which
-# also downgrades to match). Empty = latest on PyPI. Env override:
-#   sudo RNS_VERSION=1.5.4 sh install.sh --update
+# also downgrades to match). Pin both: an empty LXMF_VERSION takes the newest lxmf
+# that accepts this rns, which moves on its own. Empty = latest on PyPI. rns 1.6.2+
+# enforces network stamps, which the Analog apps do not make yet. installRnsd_apt.sh
+# and installRnsd_apk.sh carry the same pins. Env override:
+#   sudo RNS_VERSION=1.5.4 LXMF_VERSION=1.2.0 sh install.sh --update
 RNS_VERSION="${RNS_VERSION-1.5.7}"
-LXMF_VERSION="${LXMF_VERSION-}"
+LXMF_VERSION="${LXMF_VERSION-1.2.1}"
 # rnsd's loglevel, written by a fresh install and by --fix. 0 (critical only) keeps phones'
 # IP addresses out of the log: from level 1 up, RNS writes a client's IP:port whenever a
 # connection to it fails. Raise it only while troubleshooting.
