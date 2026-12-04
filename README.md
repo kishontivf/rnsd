@@ -81,13 +81,14 @@ The repo never contains a `.p8`; the key is uploaded by hand after the install. 
 | App Store / TestFlight | `app.analog.app` | `production` → `api.push.apple.com` |
 | Xcode development build | `app.analog.dev` | `sandbox` → `api.development.push.apple.com` |
 
-`notifier.conf` therefore has one `[apns.production]` and one `[apns.sandbox]` profile, each with its own key. A single node can serve both; configure whichever you need. (An APNs auth key itself is not environment-specific — the same `.p8` works for both hosts — but using separate keys per environment is fine and keeps the blast radius smaller.)
+`notifier.conf` therefore has one `[apns.production]` and one `[apns.sandbox]` profile, each with its own key. A single node can serve both; configure whichever you need. An APNs key carries an Environment chosen when it is created (Sandbox, Production, or Sandbox & Production), and it cannot be changed later: a key used against a host its Environment does not cover gets `403 BadEnvironmentKeyInToken`. One "Sandbox & Production" key can serve both profiles; separate keys keep the blast radius smaller.
 
 **Steps.** The key must never travel with the installer (`curl | bash`), so this is done from a downloaded copy of `install.sh`:
 
 ```
 # 1. Get the key. Apple Developer → Certificates, Identifiers & Profiles → Keys → "+" →
-#    enable Apple Push Notifications service (APNs) → Download. You get AuthKey_<KEYID>.p8
+#    enable Apple Push Notifications service (APNs), set its Environment to cover the
+#    profile(s) it will serve ("Sandbox & Production" for both) → Download. You get AuthKey_<KEYID>.p8
 #    (the Key ID is in the file name); note your Team ID (top-right of the portal).
 #    Back it up off-server now — Apple never lets you download it again.
 
@@ -97,11 +98,11 @@ scp AuthKey_<KEYID>.p8 <user>@<server>:/tmp/
 # 3. On the server: get the installer and install the key for the environment it serves.
 curl -fsSLO https://raw.githubusercontent.com/kishontivf/rnsd/master/install.sh
 sudo sh install.sh --install-key /tmp/AuthKey_<KEYID>.p8 \
-     --team-id <TEAMID> --bundle-id app.analog.dev --env sandbox
+     --team-id <TEAMID> --env sandbox
 
 #    Repeat with the other key/environment if you serve both:
 sudo sh install.sh --install-key /tmp/AuthKey_<KEYID2>.p8 \
-     --team-id <TEAMID> --bundle-id app.analog.app --env production
+     --team-id <TEAMID> --env production
 
 # 4. Remove the uploaded copies (Alpine/busybox has no shred: rm -f).
 shred -u /tmp/AuthKey_*.p8
@@ -120,8 +121,8 @@ scp AuthKey_ABC123DEFG.p8 AuthKey_XYZ789UVWX.p8 admin@node.example.com:/tmp/
 # on the server
 ssh admin@node.example.com
 curl -fsSLO https://raw.githubusercontent.com/kishontivf/rnsd/master/install.sh
-sudo sh install.sh --install-key /tmp/AuthKey_ABC123DEFG.p8 --team-id A1B2C3D4E5 --bundle-id app.analog.dev --env sandbox
-sudo sh install.sh --install-key /tmp/AuthKey_XYZ789UVWX.p8 --team-id A1B2C3D4E5 --bundle-id app.analog.app --env production
+sudo sh install.sh --install-key /tmp/AuthKey_ABC123DEFG.p8 --team-id A1B2C3D4E5 --env sandbox
+sudo sh install.sh --install-key /tmp/AuthKey_XYZ789UVWX.p8 --team-id A1B2C3D4E5 --env production
 shred -u /tmp/AuthKey_ABC123DEFG.p8 /tmp/AuthKey_XYZ789UVWX.p8
 ```
 
@@ -145,7 +146,7 @@ host = api.development.push.apple.com
 
 To rotate the sandbox key later: create a new key in the portal, then re-run `--install-key` with the new file and `--env sandbox`; revoke the old key in the portal once `checkHealth.sh` is green.
 
-What `--install-key` does: derives the Key ID from the file name (override with `--key-id`), stores the key so that only the `analog-notifier` service can read it (see below), fills the matching `[apns.<env>]` block, and restarts the notifier. `--env` can be omitted when `--bundle-id` is given (`*.dev` → sandbox, otherwise production). Re-run it to rotate a key. Check the result with `journalctl -u analog-notifier -f` (Alpine: `tail -f /var/log/analog-notifier/notifier.log`) — while anything is missing it logs exactly which field of which environment.
+What `--install-key` does: derives the Key ID from the file name (override with `--key-id`), stores the key so that only the `analog-notifier` service can read it (see below), fills the matching `[apns.<env>]` block, and restarts the notifier. `--env` decides the app the pushes go to: production → `app.analog.app`, sandbox → `app.analog.dev`; any other `--bundle-id` is refused, and `checkHealth.sh` fails a profile that names another. The key's Environment in Apple Developer must cover the one it's installed for ("Sandbox & Production" covers both). Re-run it to rotate a key. Check the result with `journalctl -u analog-notifier -f` (Alpine: `tail -f /var/log/analog-notifier/notifier.log`) — while anything is missing it logs exactly which field of which environment.
 
 Keep the `.p8` files backed up **off** the server: Apple does not let you re-download a key. Losing one means creating a new key and re-running `--install-key`.
 

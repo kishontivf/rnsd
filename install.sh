@@ -59,10 +59,10 @@
 #
 #   APNs keys (separate step, once per environment, from a local copy of this
 #   script — never via curl | sh, the key must not travel with the installer):
-#     sudo sh install.sh --install-key AuthKey_<KEYID>.p8 --team-id <ID> \
-#          --bundle-id app.analog.app --env production
-#     sudo sh install.sh --install-key AuthKey_<KEYID>.p8 --team-id <ID> \
-#          --bundle-id app.analog.dev --env sandbox
+#     sudo sh install.sh --install-key AuthKey_<KEYID>.p8 --team-id <ID> --env production
+#     sudo sh install.sh --install-key AuthKey_<KEYID>.p8 --team-id <ID> --env sandbox
+#   The environment decides the app: production pushes to app.analog.app, sandbox to
+#   app.analog.dev (apns_bundle_for_env).
 #   A device token only works against the environment its build was signed
 #   for, so tokens.json records the env per registration and the notifier
 #   picks the matching [apns.<env>] profile.
@@ -88,7 +88,7 @@
 #   sudo ./install.sh                 # interactive (env + what to install)
 #   sudo ./install.sh --fix           # repair/update an existing install, no prompts
 #   sudo ./install.sh --update        # upgrade rns + lxmf via pip, restart services
-#   sudo ./install.sh --install-key AuthKey_XXXX.p8 --team-id T --bundle-id B --env production|sandbox
+#   sudo ./install.sh --install-key AuthKey_XXXX.p8 --team-id T --env production|sandbox
 #   curl -fsSL https://raw.githubusercontent.com/kishontivf/rnsd/master/install.sh | sudo bash
 #   wget -qO- https://raw.githubusercontent.com/kishontivf/rnsd/master/install.sh | sh
 #
@@ -2577,16 +2577,16 @@ print(RNS.Identity.from_file('${tf}').hash.hex())\"" 2>/dev/null)"
 usage_install_key() {
     cat <<EOF
 Usage: install.sh --install-key FILE --env production|sandbox
-                  [--team-id ID] [--key-id ID] [--bundle-id ID]
+                  [--team-id ID] [--key-id ID]
 
-  FILE          the AuthKey_<KEYID>.p8 downloaded from Apple Developer
-  --env         which APNs environment this key/bundle serves:
+  FILE          the AuthKey_<KEYID>.p8 downloaded from Apple Developer; its
+                Environment must cover this one (Sandbox & Production covers both)
+  --env         which APNs environment this key serves; it decides the app:
                   production  -> app.analog.app, api.push.apple.com
                   sandbox     -> app.analog.dev, api.development.push.apple.com
-                (derived from --bundle-id when omitted: *.dev -> sandbox)
   --team-id     Apple Team ID (10 chars)
   --key-id      APNs Key ID; derived from the file name when omitted
-  --bundle-id   app.analog.app or app.analog.dev
+  --bundle-id   optional; must be the --env's app (or stands in for --env)
 
 Run once per environment. Each key is stored so that only the
 ${NOTIFIER_NAME} service can read it; the matching [apns.<env>] block in
@@ -2635,6 +2635,15 @@ conf_get() {
     ' "${NOTIFIER_CONF_DIR}/notifier.conf"
 }
 
+# The one app each APNs environment pushes to. Apple delivers a push only when its topic is the
+# app's bundle ID, so the environment fixes it; the notifier's BUNDLE_ENV holds the same pairs.
+apns_bundle_for_env() {
+    case "$1" in
+        production) echo app.analog.app ;;
+        sandbox)    echo app.analog.dev ;;
+    esac
+}
+
 install_apns_key() {
     KEY_SRC=""; TEAM_ID=""; KEY_ID=""; BUNDLE_ID=""; APNS_ENV=""
     while [ $# -gt 0 ]; do
@@ -2654,18 +2663,23 @@ install_apns_key() {
     [ -f "${KEY_SRC}" ] || { err "Key file not found: ${KEY_SRC}"; exit 1; }
     grep -q 'PRIVATE KEY' "${KEY_SRC}" || { err "${KEY_SRC} does not look like a PEM .p8 key."; exit 1; }
 
-    if [ -z "${APNS_ENV}" ]; then
-        case "${BUNDLE_ID}" in
-            *.dev) APNS_ENV=sandbox ;;
-            "")    err "--env production|sandbox is required (or pass --bundle-id)"; exit 1 ;;
-            *)     APNS_ENV=production ;;
-        esac
+    if [ -n "${BUNDLE_ID}" ] && [ -z "${APNS_ENV}" ]; then
+        for e in production sandbox; do
+            [ "$(apns_bundle_for_env "$e")" = "${BUNDLE_ID}" ] && APNS_ENV="$e"
+        done
+        [ -n "${APNS_ENV}" ] || { err "--bundle-id must be app.analog.app or app.analog.dev (got '${BUNDLE_ID}')"; exit 1; }
     fi
     case "${APNS_ENV}" in
         production) APNS_HOST="api.push.apple.com" ;;
         sandbox)    APNS_HOST="api.development.push.apple.com" ;;
-        *) err "--env must be production or sandbox (got '${APNS_ENV}')"; exit 1 ;;
+        "") err "--env production|sandbox is required"; exit 1 ;;
+        *)  err "--env must be production or sandbox (got '${APNS_ENV}')"; exit 1 ;;
     esac
+    ENV_BUNDLE="$(apns_bundle_for_env "${APNS_ENV}")"
+    if [ -n "${BUNDLE_ID}" ] && [ "${BUNDLE_ID}" != "${ENV_BUNDLE}" ]; then
+        err "--env ${APNS_ENV} serves ${ENV_BUNDLE}, not '${BUNDLE_ID}' (Apple would refuse every push)"; exit 1
+    fi
+    BUNDLE_ID="${ENV_BUNDLE}"
     SECTION="apns.${APNS_ENV}"
     CRED_FILE="${NOTIFIER_CONF_DIR}/apns_p8_${APNS_ENV}.cred"
     KEY_FILE="${NOTIFIER_CONF_DIR}/apns_${APNS_ENV}.p8"
@@ -2768,12 +2782,11 @@ EOF
         printf '\n   Still REPLACE_ME in [%s]:%s\n   Re-run --install-key --env %s with those flags, or edit the file.\n' \
             "${SECTION}" "${still_missing}" "${APNS_ENV}"
     fi
-    if [ "${APNS_ENV}" = production ]; then other_env=sandbox; other_bundle=app.analog.dev
-    else other_env=production; other_bundle=app.analog.app; fi
+    if [ "${APNS_ENV}" = production ]; then other_env=sandbox; else other_env=production; fi
     if [ "$(conf_get "apns.${other_env}" team_id)" = REPLACE_ME ]; then
-        printf '\n   The %s environment is not configured yet. To serve those builds too:\n' "${other_env}"
-        printf '     sudo sh install.sh --install-key <AuthKey.p8> --team-id <ID> --env %s --bundle-id %s\n' \
-            "${other_env}" "${other_bundle}"
+        printf '\n   The %s environment (%s) is not configured yet. To serve those builds too:\n' \
+            "${other_env}" "$(apns_bundle_for_env "${other_env}")"
+        printf '     sudo sh install.sh --install-key <AuthKey.p8> --team-id <ID> --env %s\n' "${other_env}"
     fi
     cat <<EOF
 
